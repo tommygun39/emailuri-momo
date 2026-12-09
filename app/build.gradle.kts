@@ -15,6 +15,7 @@ android {
         versionCode = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
         versionName = "1.0.${System.getenv("GITHUB_RUN_NUMBER") ?: "0"}"
         // de unde ia aplicația versiunile noi (repository-ul public cu versiune.json)
+        buildConfigField("String", "URL_PERECHE", "\"https://script.google.com/macros/s/AKfycbxi0m9F93LNTA3nlQ97QnPCoRiHlIQlbXqT_cZ4F_Qg4M0I7Ym2Jhm-vQXSjapkEh-e/exec\"")
         buildConfigField("String", "REPO_ACTUALIZARI", "\"tommygun39/emailuri-momo\"")
     }
 

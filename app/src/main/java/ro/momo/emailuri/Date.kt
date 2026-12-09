@@ -47,6 +47,27 @@ object Config {
             .mapNotNull { dinLink(ctx, Uri.parse(it.value)) }.toList()
     }
 
+    /** Conectare automată: cere conturile de la scriptul firmei (fără nimic de făcut de utilizator). */
+    fun automat(ctx: Context): List<String> {
+        val url = BuildConfig.URL_PERECHE.toHttpUrlOrNull()?.newBuilder()
+            ?.addQueryParameter("api", "1")?.addQueryParameter("op", "pereche")?.build() ?: return emptyList()
+        val req = Request.Builder().url(url).header("User-Agent", "emailuri-momo-android").build()
+        val s = Api.client.newCall(req).execute().use { it.body?.string().orEmpty() }
+        val a = JSONObject(s).optJSONArray("conturi") ?: return emptyList()
+        val ed = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit()
+        val salvate = mutableListOf<String>()
+        for (i in 0 until a.length()) {
+            val o = a.getJSONObject(i)
+            val cheie = o.optString("cont"); val u = o.optString("url"); val t = o.optString("token")
+            val nume = ORDINE.firstOrNull { it.first == cheie }?.second ?: continue
+            if (!u.startsWith("https://script.google.com/") || t.isBlank()) continue
+            ed.putString("${cheie}_url", u).putString("${cheie}_token", t)
+            salvate += nume
+        }
+        ed.apply()
+        return salvate
+    }
+
     fun sterge(ctx: Context, cheie: String) {
         ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit()
             .remove("${cheie}_url").remove("${cheie}_token").apply()
@@ -66,7 +87,7 @@ data class Panou(
 )
 
 object Api {
-    private val client = OkHttpClient.Builder()
+    val client = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS).readTimeout(120, TimeUnit.SECONDS)
         .followRedirects(true).followSslRedirects(true).build()
 

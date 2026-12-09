@@ -128,6 +128,12 @@ class MainActivity : ComponentActivity() {
 
         LaunchedEffect(cont) { panou = null; reincarca() }
         LaunchedEffect(Unit) {
+            if (Config.conturi(ctx).isEmpty()) {
+                val n = try { withContext(Dispatchers.IO) { Config.automat(ctx) } } catch (e: Exception) { emptyList() }
+                if (n.isNotEmpty()) { conturi = Config.conturi(ctx); toast("Conectat automat: ${n.joinToString()}") }
+            }
+        }
+        LaunchedEffect(Unit) {
             versiuneNoua = try { withContext(Dispatchers.IO) { Actualizari.verifica() } } catch (e: Exception) { null }
         }
 
