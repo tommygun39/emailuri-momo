@@ -23,6 +23,9 @@ object Actualizari {
 
     val versiuneaMea get() = BuildConfig.VERSION_NAME
 
+    /** Link direct spre ultimul APK (se deschide în browser dacă instalarea din aplicație nu merge). */
+    val LINK_DIRECT get() = "https://github.com/${BuildConfig.REPO_ACTUALIZARI}/releases/latest/download/emailuri-momo.apk"
+
     /**
      * Versiunea nouă, dacă există (altfel null). Aruncă excepție dacă nu se poate verifica.
      * Citește versiune.json din repository-ul public cu APK-uri:

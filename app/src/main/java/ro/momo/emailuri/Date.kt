@@ -5,11 +5,14 @@ import android.net.Uri
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
 /** Un cont conectat (Firmă sau Personal): adresa scriptului Google și codul de acces. */
-data class Cont(val cheie: String, val nume: String, val url: String, val token: String)
+data class Cont(val cheie: String, val nume: String, val url: String, val token: String) {
+    val esteFirma get() = cheie == "firma"
+}
 
 object Config {
     private const val PREF = "conturi"
@@ -24,11 +27,7 @@ object Config {
         }
     }
 
-    /**
-     * Salvează un cont din linkul de conectare:
-     * momoemailuri://config?cont=firma&url=https://script.google.com/macros/s/.../exec&token=...
-     * Întoarce numele contului salvat sau null dacă linkul nu e valid.
-     */
+    /** momoemailuri://config?cont=firma&url=https://script.google.com/macros/s/.../exec&token=... */
     fun dinLink(ctx: Context, uri: Uri?): String? {
         if (uri == null || uri.scheme != "momoemailuri") return null
         val cheie = uri.getQueryParameter("cont")?.lowercase() ?: return null
@@ -67,34 +66,49 @@ object Config {
         ed.apply()
         return salvate
     }
-
-    fun sterge(ctx: Context, cheie: String) {
-        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit()
-            .remove("${cheie}_url").remove("${cheie}_token").apply()
-    }
 }
 
-/** Un rând din panou (factură, reminder, email). */
-data class Element(
-    val id: String, val titlu: String, val detaliu: String, val suma: String,
-    val scad: String, val intarziat: Boolean, val link: String, val pdf: String
+/** O factură din registru. stare: deplatit / platit / reinnoire / verificat */
+data class Factura(
+    val id: String, val categorie: String, val titlu: String, val detaliu: String,
+    val suma: String, val sumaNr: Double, val scad: String, val zile: Int?, val primit: String,
+    val stare: String, val link: String, val pdf: String
 )
 
-data class Panou(
-    val remindere: List<Element>, val plati: List<Element>, val marcate: List<Element>,
-    val deRaspuns: List<Element>, val reinnoiri: List<Element>, val astept: List<Element>,
-    val deVerificat: List<Element>, val contabil: Int, val esteFirma: Boolean
+/** Un reminder (asigurare, rovinietă, ITP, rate...) din foaia Remindere. */
+data class Reminder(
+    val rand: Int, val ce: String, val suma: String, val sumaNr: Double, val data: String, val dataIso: String,
+    val zile: Int?, val repeta: String, val platit: Boolean, val nota: String
+)
+
+/** Un email (fir de discuție) dintr-o categorie. */
+data class Email(
+    val id: String, val titlu: String, val detaliu: String, val fragment: String,
+    val primit: String, val link: String, val necitit: Boolean, val pdf: Int
+)
+
+data class Categorie(val cheie: String, val nume: String)
+
+data class Acasa(
+    val firma: Boolean, val actualizat: String,
+    val dePlatit: List<Factura>, val platite: List<Factura>, val reinnoiri: List<Factura>, val deVerificat: List<Factura>,
+    val remindere: List<Reminder>, val categorii: List<Categorie>,
+    val marcate: List<Email>, val deRaspuns: List<Email>, val astept: List<Email>, val contabil: Int
 )
 
 object Api {
-    val client = OkHttpClient.Builder()
+    val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS).readTimeout(120, TimeUnit.SECONDS)
         .followRedirects(true).followSslRedirects(true).build()
 
-    fun date(c: Cont): Panou = parse(cere(c, mapOf("op" to "date")))
+    fun acasa(c: Cont): Acasa = parseAcasa(cere(c, mapOf("op" to "acasa")))
 
-    fun actiune(c: Cont, tip: String, id: String): Panou =
-        parse(cere(c, mapOf("op" to "act", "tip" to tip, "id" to id)))
+    fun categorie(c: Cont, cheie: String): List<Email> =
+        emailuri(cere(c, mapOf("op" to "categorie", "cheie" to cheie)).optJSONArray("emailuri"))
+
+    fun actiune(c: Cont, param: Map<String, String>) {
+        cere(c, mapOf("op" to "act2") + param)
+    }
 
     private fun cere(c: Cont, param: Map<String, String>): JSONObject {
         val b = c.url.toHttpUrlOrNull()?.newBuilder() ?: throw RuntimeException("Adresa contului nu e validă")
@@ -105,29 +119,62 @@ object Api {
             val s = r.body?.string().orEmpty()
             if (!r.isSuccessful) throw RuntimeException("Serverul Google a răspuns ${r.code}")
             val j = try { JSONObject(s) } catch (e: Exception) {
-                throw RuntimeException("Răspuns neașteptat de la Google. Reconectează contul.")
+                throw RuntimeException("Răspuns neașteptat de la Google. Încearcă din nou.")
             }
             if (j.has("eroare")) throw RuntimeException(j.getString("eroare"))
             return j
         }
     }
 
-    private fun lista(j: JSONObject, cheie: String): List<Element> {
-        val a = j.optJSONArray(cheie) ?: return emptyList()
+    private fun intSauNull(o: JSONObject, k: String): Int? = if (!o.has(k) || o.isNull(k)) null else o.optInt(k)
+
+    private fun facturi(a: JSONArray?): List<Factura> {
+        if (a == null) return emptyList()
         return (0 until a.length()).map { i ->
             val o = a.getJSONObject(i)
-            Element(
-                id = o.optString("id"), titlu = o.optString("titlu"), detaliu = o.optString("detaliu"),
-                suma = o.optString("suma"), scad = o.optString("scad"), intarziat = o.optBoolean("intarziat"),
-                link = o.optString("link"), pdf = o.optString("pdf")
+            Factura(
+                o.optString("id"), o.optString("categorie"), o.optString("titlu"), o.optString("detaliu"),
+                o.optString("suma"), o.optDouble("sumaNr", 0.0), o.optString("scad"), intSauNull(o, "zile"),
+                o.optString("primit"), o.optString("stare"), o.optString("link"), o.optString("pdf")
             )
         }
     }
 
-    private fun parse(j: JSONObject) = Panou(
-        remindere = lista(j, "remindere"), plati = lista(j, "plati"), marcate = lista(j, "marcate"),
-        deRaspuns = lista(j, "deRaspuns"), reinnoiri = lista(j, "reinnoiri"), astept = lista(j, "astept"),
-        deVerificat = lista(j, "deVerificat"), contabil = j.optInt("contabil", 0),
-        esteFirma = j.optString("cont") == "FIRMA"
-    )
+    private fun remindere(a: JSONArray?): List<Reminder> {
+        if (a == null) return emptyList()
+        return (0 until a.length()).map { i ->
+            val o = a.getJSONObject(i)
+            Reminder(
+                o.optInt("rand"), o.optString("ce"), o.optString("suma"), o.optDouble("sumaNr", 0.0),
+                o.optString("data"), o.optString("dataIso"), intSauNull(o, "zile"), o.optString("repeta", "nu"),
+                o.optBoolean("platit"), o.optString("nota")
+            )
+        }
+    }
+
+    private fun emailuri(a: JSONArray?): List<Email> {
+        if (a == null) return emptyList()
+        return (0 until a.length()).map { i ->
+            val o = a.getJSONObject(i)
+            Email(
+                o.optString("id"), o.optString("titlu"), o.optString("detaliu"), o.optString("fragment"),
+                o.optString("primit"), o.optString("link"), o.optBoolean("necitit"), o.optInt("pdf")
+            )
+        }
+    }
+
+    private fun parseAcasa(j: JSONObject): Acasa {
+        val ca = j.optJSONArray("categorii")
+        val cat = if (ca == null) emptyList() else (0 until ca.length()).map {
+            val o = ca.getJSONObject(it); Categorie(o.optString("cheie"), o.optString("nume"))
+        }
+        return Acasa(
+            firma = j.optString("cont") == "FIRMA", actualizat = j.optString("actualizat"),
+            dePlatit = facturi(j.optJSONArray("deplatit")), platite = facturi(j.optJSONArray("platite")),
+            reinnoiri = facturi(j.optJSONArray("reinnoiri")), deVerificat = facturi(j.optJSONArray("deverificat")),
+            remindere = remindere(j.optJSONArray("remindere")), categorii = cat,
+            marcate = emailuri(j.optJSONArray("marcate")), deRaspuns = emailuri(j.optJSONArray("deraspuns")),
+            astept = emailuri(j.optJSONArray("astept")), contabil = j.optInt("contabil", 0)
+        )
+    }
 }
