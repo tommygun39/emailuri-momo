@@ -1,0 +1,47 @@
+# Construiește aplicația Android (APK) la fiecare modificare, o publică la "Releases"
+# și actualizează versiune.json (de aici citește butonul „Update” din aplicație).
+name: Construieste APK
+on:
+  push:
+    branches: [main]
+    paths-ignore: [versiune.json]
+  workflow_dispatch: {}
+permissions:
+  contents: write
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Construieste APK
+        run: ./gradlew --no-daemon :app:assembleRelease
+      - name: Redenumeste
+        run: cp app/build/outputs/apk/release/app-release.apk emailuri-momo.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: emailuri-momo-apk
+          path: emailuri-momo.apk
+      - name: Publica in Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: Emailuri MOMO 1.0.${{ github.run_number }}
+          body: Descarcă emailuri-momo.apk pe telefon și instalează-l. Următoarele versiuni le iei din aplicație, cu butonul Update.
+          files: emailuri-momo.apk
+          make_latest: true
+      - name: Actualizeaza versiune.json
+        run: |
+          cat > versiune.json <<JSON
+          {"cod": ${{ github.run_number }}, "nume": "1.0.${{ github.run_number }}", "apk": "https://github.com/${{ github.repository }}/releases/download/v1.0.${{ github.run_number }}/emailuri-momo.apk"}
+          JSON
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git add versiune.json
+          git commit -m "versiune 1.0.${{ github.run_number }}" || exit 0
+          git push
