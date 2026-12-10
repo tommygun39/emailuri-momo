@@ -90,7 +90,7 @@ data class Email(
 data class Categorie(val cheie: String, val nume: String)
 
 data class Atasament(val nume: String, val kb: Int)
-data class Mesaj(val de: String, val catre: String, val data: String, val text: String, val atasamente: List<Atasament>)
+data class Mesaj(val id: String, val de: String, val catre: String, val data: String, val text: String, val atasamente: List<Atasament>)
 data class Fir(val id: String, val subiect: String, val link: String, val mesaje: List<Mesaj>)
 
 data class Acasa(
@@ -117,12 +117,23 @@ object Api {
         val mesaje = if (a == null) emptyList() else (0 until a.length()).map { i ->
             val o = a.getJSONObject(i)
             val at = o.optJSONArray("atasamente")
-            Mesaj(o.optString("de"), o.optString("catre"), o.optString("data"), o.optString("text"),
+            Mesaj(o.optString("id"), o.optString("de"), o.optString("catre"), o.optString("data"), o.optString("text"),
                 if (at == null) emptyList() else (0 until at.length()).map { k ->
                     val x = at.getJSONObject(k); Atasament(x.optString("nume"), x.optInt("kb"))
                 })
         }
         return Fir(j.optString("id"), j.optString("subiect"), j.optString("link"), mesaje)
+    }
+
+    /** Descarcă un PDF/atașament prin scriptul contului (fără Drive, fără alegere de cont). */
+    fun fisier(c: Cont, param: Map<String, String>, dir: java.io.File): Pair<java.io.File, String> {
+        val j = cere(c, mapOf("op" to "fisier") + param)
+        val bytes = android.util.Base64.decode(j.optString("b64"), android.util.Base64.DEFAULT)
+        val nume = j.optString("nume").ifBlank { "fisier.pdf" }.replace(Regex("[^\\w.\\- ]"), "_")
+        dir.mkdirs()
+        val f = java.io.File(dir, nume)
+        f.writeBytes(bytes)
+        return f to j.optString("mime")
     }
 
     fun actiune(c: Cont, param: Map<String, String>) {

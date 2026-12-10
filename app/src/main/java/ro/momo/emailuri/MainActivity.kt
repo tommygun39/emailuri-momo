@@ -61,6 +61,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -100,6 +101,7 @@ sealed class Pagina {
     data class Categ(val cheie: String, val nume: String, val icon: String) : Pagina()
     data class Lista(val tip: String, val titlu: String, val icon: String) : Pagina()
     data class Citire(val id: String, val titlu: String, val inapoi: Pagina) : Pagina()
+    data class Fisier(val titlu: String, val param: Map<String, String>, val inapoi: Pagina) : Pagina()
 }
 
 class MainActivity : ComponentActivity() {
@@ -107,6 +109,11 @@ class MainActivity : ComponentActivity() {
     private val versiuneConfig = mutableIntStateOf(0)
     private val paginaStare = mutableStateOf<Pagina>(Pagina.Acasa)
     private val pdfCitire = mutableStateOf("")
+
+    /** Deschide un PDF / atașament direct în aplicație. */
+    private fun deschideFisier(titlu: String, param: Map<String, String>) {
+        paginaStare.value = Pagina.Fisier(titlu, param, paginaStare.value)
+    }
 
     /** Deschide emailul direct în aplicație (nu în Gmail / browser). */
     private fun citesteEmail(id: String, titlu: String, pdf: String = "") {
@@ -198,7 +205,9 @@ class MainActivity : ComponentActivity() {
         }
         LaunchedEffect(cont?.cheie) { if (cont != null && date[cont.cheie] == null) reincarca() }
 
-        fun inapoi() { pagina = (pagina as? Pagina.Citire)?.inapoi ?: Pagina.Acasa }
+        fun inapoi() {
+            pagina = when (val x = pagina) { is Pagina.Citire -> x.inapoi; is Pagina.Fisier -> x.inapoi; else -> Pagina.Acasa }
+        }
         BackHandler(enabled = pagina != Pagina.Acasa) { inapoi() }
 
         val accent = if (cont?.esteFirma == false) CuloarePersonal else CuloareFirma
@@ -256,6 +265,7 @@ class MainActivity : ComponentActivity() {
                         onPlatit = { r -> actiune(mapOf("tip" to "reminderPlatit", "rand" to r.rand.toString()), "Marcat ca plătit ✓") })
                     is Pagina.Categ -> EcranCategorie(cont!!, p, accent)
                     is Pagina.Citire -> EcranCitire(cont!!, p, accent)
+                    is Pagina.Fisier -> EcranFisier(cont!!, p, accent)
                     is Pagina.Lista -> {
                         val lista = when (p.tip) { "marcate" -> a.marcate; "raspuns" -> a.deRaspuns; else -> a.astept }
                         val (tipAct, eticheta) = when (p.tip) {
@@ -285,6 +295,7 @@ class MainActivity : ComponentActivity() {
         is Pagina.Categ -> "${p.icon}  ${p.nume}"
         is Pagina.Lista -> "${p.icon}  ${p.titlu}"
         is Pagina.Citire -> "✉️  ${p.titlu}"
+        is Pagina.Fisier -> "📄  ${p.titlu}"
     }
 
     // =====================================================================
@@ -567,7 +578,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     if (f.id.isNotBlank()) ButonLink("Email", accent) { citesteEmail(f.id, f.titlu.ifBlank { "Email" }, f.pdf) }
-                    if (f.pdf.isNotBlank()) ButonLink("PDF", accent) { deschide(f.pdf) }
+                    if (f.pdf.isNotBlank()) ButonLink("PDF", accent) { deschideFisier(f.titlu.ifBlank { "Factură" }, mapOf("drive" to f.pdf)) }
                 }
             }
         }
@@ -872,7 +883,7 @@ class MainActivity : ComponentActivity() {
                     val pdf = pdfCitire.value
                     if (pdf.isNotBlank()) {
                         Spacer(Modifier.height(10.dp))
-                        Button(onClick = { deschide(pdf) }, colors = ButtonDefaults.buttonColors(containerColor = accent)) {
+                        Button(onClick = { deschideFisier(p.titlu, mapOf("drive" to pdf)) }, colors = ButtonDefaults.buttonColors(containerColor = accent)) {
                             Text("📄  Deschide factura PDF")
                         }
                     }
@@ -896,9 +907,11 @@ class MainActivity : ComponentActivity() {
                         }
                         if (m.atasamente.isNotEmpty()) {
                             Spacer(Modifier.height(12.dp))
-                            m.atasamente.forEach { a ->
-                                Text("📎 ${a.nume}  (${a.kb} KB)", fontSize = 13.sp, color = accent,
-                                    modifier = Modifier.padding(vertical = 2.dp))
+                            m.atasamente.forEachIndexed { i, a ->
+                                Text("📎 ${a.nume}  (${a.kb} KB)", fontSize = 14.sp, color = accent, fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+                                        .clickable { deschideFisier(a.nume, mapOf("mesaj" to m.id, "i" to i.toString())) }
+                                        .padding(vertical = 8.dp, horizontal = 4.dp))
                             }
                         }
                     }
@@ -906,6 +919,86 @@ class MainActivity : ComponentActivity() {
                 item { Spacer(Modifier.height(24.dp)) }
             }
         }
+    }
+
+    // =====================================================================
+    //  PDF / ATAȘAMENT (arătat direct în aplicație)
+    // =====================================================================
+
+    @Composable
+    private fun EcranFisier(cont: Cont, p: Pagina.Fisier, accent: Color) {
+        var pagini by remember(p) { mutableStateOf<List<android.graphics.Bitmap>?>(null) }
+        var fisier by remember(p) { mutableStateOf<java.io.File?>(null) }
+        var eroare by remember(p) { mutableStateOf<String?>(null) }
+        LaunchedEffect(p) {
+            try {
+                val (f, mime) = withContext(Dispatchers.IO) { Api.fisier(cont, p.param, java.io.File(cacheDir, "atasamente")) }
+                fisier = f
+                val esteImg = mime.startsWith("image/")
+                val estePdf = mime.contains("pdf") || f.name.lowercase().endsWith(".pdf")
+                pagini = withContext(Dispatchers.IO) {
+                    when {
+                        estePdf -> randeazaPdf(f)
+                        esteImg -> listOfNotNull(android.graphics.BitmapFactory.decodeFile(f.absolutePath))
+                        else -> emptyList()
+                    }
+                }
+                if (!estePdf && !esteImg) deschideExtern(f, mime)
+            } catch (e: Exception) { eroare = e.message ?: "Nu am putut deschide fișierul" }
+        }
+        val pg = pagini
+        when {
+            eroare != null -> Gol("Nu am putut deschide: $eroare")
+            pg == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    CircularProgressIndicator(color = accent); Spacer(Modifier.height(10.dp)); Text("Deschid documentul…", color = Gri)
+                }
+            }
+            pg.isEmpty() -> Gol("Documentul s-a deschis în aplicația potrivită de pe telefon.")
+            else -> LazyColumn(contentPadding = PaddingValues(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                items(pg) { b ->
+                    androidx.compose.foundation.Image(
+                        bitmap = b.asImageBitmap(), contentDescription = null,
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).background(Alb),
+                        contentScale = androidx.compose.ui.layout.ContentScale.FillWidth
+                    )
+                }
+                item {
+                    fisier?.let { f ->
+                        TextButton(onClick = { deschideExtern(f, "application/pdf") }, modifier = Modifier.fillMaxWidth()) {
+                            Text("Mărește / trimite (deschide în altă aplicație)", color = Gri, fontSize = 13.sp)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun randeazaPdf(f: java.io.File): List<android.graphics.Bitmap> {
+        val pfd = android.os.ParcelFileDescriptor.open(f, android.os.ParcelFileDescriptor.MODE_READ_ONLY)
+        val r = android.graphics.pdf.PdfRenderer(pfd)
+        val latime = minOf(resources.displayMetrics.widthPixels, 1400)
+        val rez = mutableListOf<android.graphics.Bitmap>()
+        try {
+            for (i in 0 until minOf(r.pageCount, 20)) {
+                val pag = r.openPage(i)
+                val inaltime = (latime.toFloat() * pag.height / pag.width).toInt()
+                val bmp = android.graphics.Bitmap.createBitmap(latime, inaltime, android.graphics.Bitmap.Config.ARGB_8888)
+                bmp.eraseColor(android.graphics.Color.WHITE)
+                pag.render(bmp, null, null, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                pag.close()
+                rez += bmp
+            }
+        } finally { r.close(); pfd.close() }
+        return rez
+    }
+
+    private fun deschideExtern(f: java.io.File, mime: String) {
+        try {
+            val uri = androidx.core.content.FileProvider.getUriForFile(this, "$packageName.fisiere", f)
+            startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime.ifBlank { "*/*" })
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (e: Exception) { toast("Nu există o aplicație care să deschidă fișierul") }
     }
 
     // =====================================================================
