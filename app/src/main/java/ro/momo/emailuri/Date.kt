@@ -93,7 +93,8 @@ data class Acasa(
     val firma: Boolean, val actualizat: String,
     val dePlatit: List<Factura>, val platite: List<Factura>, val reinnoiri: List<Factura>, val deVerificat: List<Factura>,
     val remindere: List<Reminder>, val categorii: List<Categorie>,
-    val marcate: List<Email>, val deRaspuns: List<Email>, val astept: List<Email>, val contabil: Int
+    val marcate: List<Email>, val deRaspuns: List<Email>, val astept: List<Email>, val contabil: Int,
+    val avertisment: String = ""
 )
 
 object Api {
@@ -174,7 +175,8 @@ object Api {
             reinnoiri = facturi(j.optJSONArray("reinnoiri")), deVerificat = facturi(j.optJSONArray("deverificat")),
             remindere = remindere(j.optJSONArray("remindere")), categorii = cat,
             marcate = emailuri(j.optJSONArray("marcate")), deRaspuns = emailuri(j.optJSONArray("deraspuns")),
-            astept = emailuri(j.optJSONArray("astept")), contabil = j.optInt("contabil", 0)
+            astept = emailuri(j.optJSONArray("astept")), contabil = j.optInt("contabil", 0),
+            avertisment = j.optString("avertisment")
         )
     }
 }

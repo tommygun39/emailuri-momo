@@ -202,10 +202,19 @@ class MainActivity : ComponentActivity() {
             }
             if (incarca) LinearProgressIndicator(Modifier.fillMaxWidth().height(3.dp), color = accent)
             eroare?.let {
-                Row(Modifier.fillMaxWidth().background(RosuFundal).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("⚠️  $it", color = Rosu, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                val limita = it.contains("prea multe ori", true) || it.contains("too many times", true)
+                Row(Modifier.fillMaxWidth().background(if (limita) PortocaliuFundal else RosuFundal).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        if (limita) "ℹ️  Google a limitat temporar citirea emailurilor pe azi. Datele de mai jos sunt cele de la ultima încărcare; se rezolvă singur."
+                        else "⚠️  $it",
+                        color = if (limita) Portocaliu else Rosu, fontSize = 14.sp, modifier = Modifier.weight(1f))
                     TextButton(onClick = { reincarca() }) { Text("Reîncearcă") }
                 }
+            }
+            val avert = cont?.let { date[it.cheie] }?.avertisment.orEmpty()
+            if (eroare == null && avert.isNotBlank()) {
+                Text("ℹ️  $avert", color = Portocaliu, fontSize = 13.sp,
+                    modifier = Modifier.fillMaxWidth().background(PortocaliuFundal).padding(12.dp))
             }
 
             when {
@@ -517,8 +526,7 @@ class MainActivity : ComponentActivity() {
                         Text(f.detaliu, fontSize = 13.sp, color = Gri, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                     Spacer(Modifier.width(8.dp))
-                    Text(f.suma.ifBlank { "—" }, fontWeight = FontWeight.Bold, fontSize = 17.sp,
-                        color = if (f.suma.isBlank()) Gri else TextPrincipal)
+                    if (f.suma.isNotBlank()) Text(f.suma, fontWeight = FontWeight.Bold, fontSize = 17.sp, color = TextPrincipal)
                 }
                 Spacer(Modifier.height(10.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
