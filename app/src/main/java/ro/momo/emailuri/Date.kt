@@ -108,6 +108,10 @@ object Api {
 
     fun acasa(c: Cont): Acasa = parseAcasa(cere(c, mapOf("op" to "acasa")))
 
+    /** Varianta cu textul brut, ca să-l ținem în memoria telefonului (pornire instantă). */
+    fun acasaText(c: Cont): String = cere(c, mapOf("op" to "acasa")).toString()
+    fun acasaDinText(s: String): Acasa = parseAcasa(JSONObject(s))
+
     fun categorie(c: Cont, cheie: String): List<Email> =
         emailuri(cere(c, mapOf("op" to "categorie", "cheie" to cheie)).optJSONArray("emailuri"))
 
@@ -208,4 +212,11 @@ object Api {
             avertisment = j.optString("avertisment")
         )
     }
+}
+
+/** Memorie rapidă în aplicație: ce s-a deschis o dată se arată instant a doua oară. */
+object Memorie {
+    val categorii = HashMap<String, List<Email>>()
+    val fire = HashMap<String, Fir>()
+    val fisiere = HashMap<String, Pair<java.io.File, String>>()
 }

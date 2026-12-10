@@ -157,37 +157,68 @@ class MainActivity : ComponentActivity() {
         var conturi by remember(versiuneCfg) { mutableStateOf(Config.conturi(ctx)) }
         var selectat by remember { mutableIntStateOf(0) }
         val date = remember { mutableStateMapOf<String, Acasa>() }
-        var incarca by remember { mutableStateOf(false) }
+        var lucrari by remember { mutableIntStateOf(0) }
+        val incarca = lucrari > 0
         var eroare by remember { mutableStateOf<String?>(null) }
         var pagina by paginaStare
         var arataUpdate by remember { mutableStateOf(false) }
         var versiuneNoua by remember { mutableStateOf<Actualizari.Versiune?>(null) }
         var conectare by remember { mutableStateOf(false) }
+        val memorie = remember { ctx.getSharedPreferences("cache", Context.MODE_PRIVATE) }
 
         if (selectat >= conturi.size) selectat = 0
         val cont = conturi.getOrNull(selectat)
 
-        fun reincarca() {
-            val c = cont ?: return
-            incarca = true; eroare = null
-            scope.launch {
-                try { date[c.cheie] = withContext(Dispatchers.IO) { Api.acasa(c) } }
-                catch (e: Exception) { eroare = e.message ?: "Nu s-au putut încărca datele" }
-                finally { incarca = false }
+        // Pornire instantă: arată ultimele date salvate pe telefon, apoi le actualizează în fundal.
+        conturi.forEach { c ->
+            if (date[c.cheie] == null) memorie.getString(c.cheie, null)?.let { t ->
+                try { date[c.cheie] = Api.acasaDinText(t) } catch (e: Exception) { }
             }
         }
 
-        fun actiune(param: Map<String, String>, mesaj: String) {
+        suspend fun aduce(c: Cont) {
+            val t = withContext(Dispatchers.IO) { Api.acasaText(c) }
+            date[c.cheie] = Api.acasaDinText(t)
+            memorie.edit().putString(c.cheie, t).apply()
+        }
+
+        fun reincarca(c: Cont? = cont) {
+            if (c == null) return
+            lucrari++
+            scope.launch {
+                try { aduce(c); eroare = null }
+                catch (e: Exception) { eroare = e.message ?: "Nu s-au putut încărca datele" }
+                finally { lucrari-- }
+            }
+        }
+
+        /** Acțiune instantă: schimbă ecranul imediat, trimite la server în fundal. */
+        fun actiune(param: Map<String, String>, mesaj: String, local: ((Acasa) -> Acasa)? = null) {
             val c = cont ?: return
-            incarca = true; eroare = null
+            if (local != null) date[c.cheie]?.let { date[c.cheie] = local(it) }
+            toast(mesaj)
+            lucrari++
             scope.launch {
                 try {
                     withContext(Dispatchers.IO) { Api.actiune(c, param) }
-                    toast(mesaj)
-                    date[c.cheie] = withContext(Dispatchers.IO) { Api.acasa(c) }
-                } catch (e: Exception) { eroare = e.message ?: "Acțiunea nu a mers" }
-                finally { incarca = false }
+                    aduce(c); eroare = null
+                } catch (e: Exception) {
+                    eroare = "Nu s-a salvat: ${e.message}"
+                    try { aduce(c) } catch (x: Exception) { }
+                } finally { lucrari-- }
             }
+        }
+
+        fun platit(f: Factura): (Acasa) -> Acasa = { a ->
+            a.copy(dePlatit = a.dePlatit.filter { it.id != f.id }, deVerificat = a.deVerificat.filter { it.id != f.id },
+                platite = listOf(f.copy(stare = "platit")) + a.platite)
+        }
+        fun neplatit(f: Factura): (Acasa) -> Acasa = { a ->
+            a.copy(platite = a.platite.filter { it.id != f.id }, dePlatit = a.dePlatit + f.copy(stare = "deplatit"))
+        }
+        fun faraReminder(r: Reminder): (Acasa) -> Acasa = { a -> a.copy(remindere = a.remindere.filter { it.rand != r.rand }) }
+        fun faraEmail(id: String): (Acasa) -> Acasa = { a ->
+            a.copy(marcate = a.marcate.filter { it.id != id }, deRaspuns = a.deRaspuns.filter { it.id != id }, astept = a.astept.filter { it.id != id })
         }
 
         fun conecteazaAutomat() {
@@ -203,7 +234,8 @@ class MainActivity : ComponentActivity() {
             if (Config.conturi(ctx).isEmpty()) conecteazaAutomat()
             versiuneNoua = try { withContext(Dispatchers.IO) { Actualizari.verifica() } } catch (e: Exception) { null }
         }
-        LaunchedEffect(cont?.cheie) { if (cont != null && date[cont.cheie] == null) reincarca() }
+        // La pornire: actualizează ambele conturi în paralel, în fundal.
+        LaunchedEffect(conturi) { conturi.forEach { reincarca(it) } }
 
         fun inapoi() {
             pagina = when (val x = pagina) { is Pagina.Citire -> x.inapoi; is Pagina.Fisier -> x.inapoi; else -> Pagina.Acasa }
@@ -250,19 +282,19 @@ class MainActivity : ComponentActivity() {
                 else -> when (val p = pagina) {
                     Pagina.Acasa -> EcranAcasa(a, cont!!, accent, onDeschide = { pagina = it })
                     Pagina.DePlatit -> EcranFacturi(a.dePlatit, accent, "Nicio factură de plătit. 🎉",
-                        onPlatit = { f -> actiune(mapOf("tip" to "platit", "id" to f.id), "Marcată ca plătită ✓") }, onNeplatit = null)
+                        onPlatit = { f -> actiune(mapOf("tip" to "platit", "id" to f.id), "Marcată ca plătită ✓", platit(f)) }, onNeplatit = null)
                     Pagina.Platite -> EcranFacturi(a.platite, accent, "Încă nu ai facturi plătite.", onPlatit = null,
-                        onNeplatit = { f -> actiune(mapOf("tip" to "neplatit", "id" to f.id), "Mutată înapoi la „De plătit”") })
+                        onNeplatit = { f -> actiune(mapOf("tip" to "neplatit", "id" to f.id), "Mutată înapoi la „De plătit”", neplatit(f)) })
                     Pagina.Reinnoiri -> EcranFacturi(a.reinnoiri, accent, "Nicio reînnoire în curând.", null, null)
                     Pagina.DeVerificat -> EcranFacturi(a.deVerificat, accent, "Nimic de verificat.",
-                        onPlatit = { f -> actiune(mapOf("tip" to "platit", "id" to f.id), "Marcată ca plătită ✓") }, onNeplatit = null)
+                        onPlatit = { f -> actiune(mapOf("tip" to "platit", "id" to f.id), "Marcată ca plătită ✓", platit(f)) }, onNeplatit = null)
                     Pagina.Remindere -> EcranRemindere(a.remindere, accent, null,
                         onSalveaza = { m -> actiune(mapOf("tip" to "adaugaReminder") + m, "Reminder salvat ✓") },
-                        onPlatit = { r -> actiune(mapOf("tip" to "reminderPlatit", "rand" to r.rand.toString()), "Marcat ca plătit ✓") },
-                        onSterge = { r -> actiune(mapOf("tip" to "stergeReminder", "rand" to r.rand.toString()), "Reminder șters") })
+                        onPlatit = { r -> actiune(mapOf("tip" to "reminderPlatit", "rand" to r.rand.toString()), "Marcat ca plătit ✓", faraReminder(r)) },
+                        onSterge = { r -> actiune(mapOf("tip" to "stergeReminder", "rand" to r.rand.toString()), "Reminder șters", faraReminder(r)) })
                     Pagina.Masina -> EcranMasina(a, cont!!, accent,
                         onSalveaza = { m -> actiune(mapOf("tip" to "adaugaReminder") + m, "Salvat ✓") },
-                        onPlatit = { r -> actiune(mapOf("tip" to "reminderPlatit", "rand" to r.rand.toString()), "Marcat ca plătit ✓") })
+                        onPlatit = { r -> actiune(mapOf("tip" to "reminderPlatit", "rand" to r.rand.toString()), "Marcat ca plătit ✓", faraReminder(r)) })
                     is Pagina.Categ -> EcranCategorie(cont!!, p, accent)
                     is Pagina.Citire -> EcranCitire(cont!!, p, accent)
                     is Pagina.Fisier -> EcranFisier(cont!!, p, accent)
@@ -274,7 +306,7 @@ class MainActivity : ComponentActivity() {
                             else -> "astept" to "Am primit răspuns"
                         }
                         EcranEmailuri(lista, accent, "Nimic aici.", eticheta) { e ->
-                            actiune(mapOf("tip" to tipAct, "id" to e.id), "Gata ✓")
+                            actiune(mapOf("tip" to tipAct, "id" to e.id), "Gata ✓", faraEmail(e.id))
                         }
                     }
                 }
@@ -758,9 +790,10 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun EcranMasina(a: Acasa, cont: Cont, accent: Color, onSalveaza: (Map<String, String>) -> Unit, onPlatit: (Reminder) -> Unit) {
         var dialog by remember { mutableStateOf<Reminder?>(null) }
-        var emailuri by remember { mutableStateOf<List<Email>?>(null) }
+        var emailuri by remember { mutableStateOf(Memorie.categorii[cont.cheie + "/GOLF"]) }
         LaunchedEffect(cont.cheie) {
-            emailuri = try { withContext(Dispatchers.IO) { Api.categorie(cont, "GOLF") } } catch (e: Exception) { emptyList() }
+            try { val l = withContext(Dispatchers.IO) { Api.categorie(cont, "GOLF") }; Memorie.categorii[cont.cheie + "/GOLF"] = l; emailuri = l }
+            catch (e: Exception) { if (emailuri == null) emailuri = emptyList() }
         }
         val active = a.remindere.filter { !it.platit }
         LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -809,11 +842,12 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun EcranCategorie(cont: Cont, p: Pagina.Categ, accent: Color) {
-        var lista by remember(p.cheie, cont.cheie) { mutableStateOf<List<Email>?>(null) }
-        var eroare by remember(p.cheie, cont.cheie) { mutableStateOf<String?>(null) }
-        LaunchedEffect(p.cheie, cont.cheie) {
-            try { lista = withContext(Dispatchers.IO) { Api.categorie(cont, p.cheie) } }
-            catch (e: Exception) { eroare = e.message }
+        val k = cont.cheie + "/" + p.cheie
+        var lista by remember(k) { mutableStateOf(Memorie.categorii[k]) }
+        var eroare by remember(k) { mutableStateOf<String?>(null) }
+        LaunchedEffect(k) {
+            try { val l = withContext(Dispatchers.IO) { Api.categorie(cont, p.cheie) }; Memorie.categorii[k] = l; lista = l }
+            catch (e: Exception) { if (lista == null) eroare = e.message }
         }
         val l = lista
         when {
@@ -864,10 +898,13 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun EcranCitire(cont: Cont, p: Pagina.Citire, accent: Color) {
-        var fir by remember(p.id) { mutableStateOf<Fir?>(null) }
-        var eroare by remember(p.id) { mutableStateOf<String?>(null) }
-        LaunchedEffect(p.id, cont.cheie) {
-            try { fir = withContext(Dispatchers.IO) { Api.mesaj(cont, p.id) } } catch (e: Exception) { eroare = e.message }
+        val k = cont.cheie + "/" + p.id
+        var fir by remember(k) { mutableStateOf(Memorie.fire[k]) }
+        var eroare by remember(k) { mutableStateOf<String?>(null) }
+        LaunchedEffect(k) {
+            if (fir == null) try {
+                val f = withContext(Dispatchers.IO) { Api.mesaj(cont, p.id) }; Memorie.fire[k] = f; fir = f
+            } catch (e: Exception) { eroare = e.message }
         }
         val f = fir
         when {
@@ -932,7 +969,10 @@ class MainActivity : ComponentActivity() {
         var eroare by remember(p) { mutableStateOf<String?>(null) }
         LaunchedEffect(p) {
             try {
-                val (f, mime) = withContext(Dispatchers.IO) { Api.fisier(cont, p.param, java.io.File(cacheDir, "atasamente")) }
+                val kf = cont.cheie + "/" + p.param.toString()
+                val dinMem = Memorie.fisiere[kf]?.takeIf { it.first.exists() }
+                val (f, mime) = dinMem ?: withContext(Dispatchers.IO) { Api.fisier(cont, p.param, java.io.File(cacheDir, "atasamente")) }
+                Memorie.fisiere[kf] = f to mime
                 fisier = f
                 val esteImg = mime.startsWith("image/")
                 val estePdf = mime.contains("pdf") || f.name.lowercase().endsWith(".pdf")
