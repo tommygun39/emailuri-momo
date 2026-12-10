@@ -91,7 +91,8 @@ data class Categorie(val cheie: String, val nume: String)
 
 data class Atasament(val nume: String, val kb: Int)
 data class Mesaj(val id: String, val de: String, val catre: String, val data: String, val text: String, val atasamente: List<Atasament>)
-data class Fir(val id: String, val subiect: String, val link: String, val mesaje: List<Mesaj>)
+data class Fir(val id: String, val subiect: String, val link: String, val mesaje: List<Mesaj>,
+               val expeditor: String = "", val blocat: Boolean = false, val rezolvat: Boolean = false)
 
 data class Acasa(
     val firma: Boolean, val actualizat: String,
@@ -112,8 +113,13 @@ object Api {
     fun acasaText(c: Cont): String = cere(c, mapOf("op" to "acasa")).toString()
     fun acasaDinText(s: String): Acasa = parseAcasa(JSONObject(s))
 
-    fun categorie(c: Cont, cheie: String): List<Email> =
-        emailuri(cere(c, mapOf("op" to "categorie", "cheie" to cheie)).optJSONArray("emailuri"))
+    fun categorie(c: Cont, cheie: String, rezolvate: Boolean = false): List<Email> =
+        emailuri(cere(c, mapOf("op" to "categorie", "cheie" to cheie, "rezolvate" to if (rezolvate) "1" else "0")).optJSONArray("emailuri"))
+
+    fun blocati(c: Cont): List<String> {
+        val a = cere(c, mapOf("op" to "blocati")).optJSONArray("blocati") ?: return emptyList()
+        return (0 until a.length()).map { a.getString(it) }
+    }
 
     fun mesaj(c: Cont, id: String): Fir {
         val j = cere(c, mapOf("op" to "mesaj", "id" to id))
@@ -126,7 +132,8 @@ object Api {
                     val x = at.getJSONObject(k); Atasament(x.optString("nume"), x.optInt("kb"))
                 })
         }
-        return Fir(j.optString("id"), j.optString("subiect"), j.optString("link"), mesaje)
+        return Fir(j.optString("id"), j.optString("subiect"), j.optString("link"), mesaje,
+            j.optString("expeditor"), j.optBoolean("blocat"), j.optBoolean("rezolvat"))
     }
 
     /** Descarcă un PDF/atașament prin scriptul contului (fără Drive, fără alegere de cont). */

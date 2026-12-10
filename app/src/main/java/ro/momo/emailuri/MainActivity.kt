@@ -98,6 +98,7 @@ sealed class Pagina {
     object Masina : Pagina()
     object Reinnoiri : Pagina()
     object DeVerificat : Pagina()
+    object Blocati : Pagina()
     data class Categ(val cheie: String, val nume: String, val icon: String) : Pagina()
     data class Lista(val tip: String, val titlu: String, val icon: String) : Pagina()
     data class Citire(val id: String, val titlu: String, val inapoi: Pagina) : Pagina()
@@ -109,6 +110,26 @@ class MainActivity : ComponentActivity() {
     private val versiuneConfig = mutableIntStateOf(0)
     private val paginaStare = mutableStateOf<Pagina>(Pagina.Acasa)
     private val pdfCitire = mutableStateOf("")
+
+    private val semnalReincarcare = mutableIntStateOf(0)
+
+    private val scopeApp = kotlinx.coroutines.MainScope()
+
+    /** Trimite o acțiune la server în fundal (ecranul e deja schimbat), apoi reîmprospătează. */
+    private fun trimite(c: Cont, param: Map<String, String>, mesaj: String) {
+        toast(mesaj)
+        scopeApp.launch {
+            try { withContext(Dispatchers.IO) { Api.actiune(c, param) }; semnalReincarcare.intValue++ }
+            catch (e: Exception) { toast("Nu s-a salvat: ${e.message}") }
+        }
+    }
+
+    /** Scoate un email din listele ținute minte (după Rezolvat / Blocat). */
+    private fun scoateDinListe(cont: Cont, id: String) {
+        Memorie.categorii.keys.filter { it.startsWith(cont.cheie + "/") }.forEach { k ->
+            Memorie.categorii[k] = Memorie.categorii[k]!!.filter { it.id != id }
+        }
+    }
 
     /** Deschide un PDF / atașament direct în aplicație. */
     private fun deschideFisier(titlu: String, param: Map<String, String>) {
@@ -236,6 +257,8 @@ class MainActivity : ComponentActivity() {
         }
         // La pornire: actualizează ambele conturi în paralel, în fundal.
         LaunchedEffect(conturi) { conturi.forEach { reincarca(it) } }
+        val semnal = semnalReincarcare.intValue
+        LaunchedEffect(semnal) { if (semnal > 0) reincarca() }
 
         fun inapoi() {
             pagina = when (val x = pagina) { is Pagina.Citire -> x.inapoi; is Pagina.Fisier -> x.inapoi; else -> Pagina.Acasa }
@@ -296,6 +319,7 @@ class MainActivity : ComponentActivity() {
                         onSalveaza = { m -> actiune(mapOf("tip" to "adaugaReminder") + m, "Salvat ✓") },
                         onPlatit = { r -> actiune(mapOf("tip" to "reminderPlatit", "rand" to r.rand.toString()), "Marcat ca plătit ✓", faraReminder(r)) })
                     is Pagina.Categ -> EcranCategorie(cont!!, p, accent)
+                    Pagina.Blocati -> EcranBlocati(cont!!, accent)
                     is Pagina.Citire -> EcranCitire(cont!!, p, accent)
                     is Pagina.Fisier -> EcranFisier(cont!!, p, accent)
                     is Pagina.Lista -> {
@@ -324,6 +348,7 @@ class MainActivity : ComponentActivity() {
         Pagina.Masina -> "🚗  Mașina (Golf)"
         Pagina.Reinnoiri -> "🔄  Reînnoiri"
         Pagina.DeVerificat -> "🔍  De verificat"
+        Pagina.Blocati -> "🚫  Expeditori blocați"
         is Pagina.Categ -> "${p.icon}  ${p.nume}"
         is Pagina.Lista -> "${p.icon}  ${p.titlu}"
         is Pagina.Citire -> "✉️  ${p.titlu}"
@@ -435,6 +460,7 @@ class MainActivity : ComponentActivity() {
         }
         if (a.reinnoiri.isNotEmpty()) placi += Placa("🔄", "Reînnoiri", "expiră în curând", a.reinnoiri.size, false, Pagina.Reinnoiri)
         placi += Placa("⭐", "Marcate", "emailuri cu stea", a.marcate.size, false, Pagina.Lista("marcate", "Marcate", "⭐"))
+        placi += Placa("🚫", "Blocați", "nu mai primești de la ei", 0, false, Pagina.Blocati)
         placi += Placa("✉️", "De răspuns", "aștept să răspunzi", a.deRaspuns.size, false, Pagina.Lista("raspuns", "De răspuns", "✉️"))
         if (a.astept.isNotEmpty()) placi += Placa("⏳", "Aștept răspuns", "de la alții", a.astept.size, false, Pagina.Lista("astept", "Aștept răspuns", "⏳"))
         if (a.deVerificat.isNotEmpty()) placi += Placa("🔍", "De verificat", "facturi nesigure", a.deVerificat.size, false, Pagina.DeVerificat)
@@ -500,7 +526,7 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun PlacaMeniu(p: Placa, accent: Color, modifier: Modifier, onClick: () -> Unit) {
         Column(
-            modifier.heightIn(min = 118.dp).clip(RoundedCornerShape(18.dp)).background(Alb)
+            modifier.height(132.dp).clip(RoundedCornerShape(18.dp)).background(Alb)
                 .border(1.dp, if (p.urgent) Rosu.copy(alpha = 0.5f) else Color.Transparent, RoundedCornerShape(18.dp))
                 .clickable(onClick = onClick).padding(14.dp)
         ) {
@@ -842,22 +868,63 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun EcranCategorie(cont: Cont, p: Pagina.Categ, accent: Color) {
-        val k = cont.cheie + "/" + p.cheie
+        var rezolvate by remember(p.cheie) { mutableStateOf(false) }
+        val k = cont.cheie + "/" + p.cheie + if (rezolvate) "/r" else ""
         var lista by remember(k) { mutableStateOf(Memorie.categorii[k]) }
         var eroare by remember(k) { mutableStateOf<String?>(null) }
         LaunchedEffect(k) {
-            try { val l = withContext(Dispatchers.IO) { Api.categorie(cont, p.cheie) }; Memorie.categorii[k] = l; lista = l }
+            try { val l = withContext(Dispatchers.IO) { Api.categorie(cont, p.cheie, rezolvate) }; Memorie.categorii[k] = l; lista = l }
             catch (e: Exception) { if (lista == null) eroare = e.message }
         }
-        val l = lista
-        when {
-            eroare != null -> Gol("Nu am putut încărca: $eroare")
-            l == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    CircularProgressIndicator(color = accent); Spacer(Modifier.height(10.dp)); Text("Încarc emailurile…", color = Gri)
+        Column(Modifier.fillMaxSize()) {
+            Box(Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp)) {
+                Selector(listOf("0" to "De rezolvat", "1" to "✓ Rezolvate"), if (rezolvate) "1" else "0", accent) { rezolvate = it == "1" }
+            }
+            val l = lista
+            when {
+                eroare != null -> Gol("Nu am putut încărca: $eroare")
+                l == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        CircularProgressIndicator(color = accent); Spacer(Modifier.height(10.dp)); Text("Încarc emailurile…", color = Gri)
+                    }
+                }
+                else -> EcranEmailuri(l, accent,
+                    if (rezolvate) "Nimic rezolvat încă aici." else "Totul e rezolvat aici. ✓",
+                    if (rezolvate) "↩ Nerezolvat" else "✓ Rezolvat") { e ->
+                    lista = l.filter { it.id != e.id }
+                    scoateDinListe(cont, e.id)
+                    trimite(cont, mapOf("tip" to if (rezolvate) "nerezolvat" else "rezolvat", "id" to e.id),
+                        if (rezolvate) "Mutat înapoi la „De rezolvat”" else "Rezolvat ✓")
                 }
             }
-            else -> EcranEmailuri(l, accent, "Niciun email în această categorie.", null, null)
+        }
+    }
+
+    @Composable
+    private fun EcranBlocati(cont: Cont, accent: Color) {
+        var lista by remember(cont.cheie) { mutableStateOf<List<String>?>(null) }
+        LaunchedEffect(cont.cheie) { lista = try { withContext(Dispatchers.IO) { Api.blocati(cont) } } catch (e: Exception) { emptyList() } }
+        val l = lista
+        when {
+            l == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = accent) }
+            l.isEmpty() -> Gol("Nu ai blocat pe nimeni.\n\nDeschide un email nedorit și apasă „🚫 Blochează”.")
+            else -> LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                item {
+                    Text("Emailurile de la aceste adrese sau firme nu mai ajung în Inbox: merg direct la „Zgomot”, fără notificare.",
+                        color = Gri, fontSize = 13.sp, modifier = Modifier.padding(bottom = 6.dp))
+                }
+                items(l) { a ->
+                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Alb).padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Text(if (a.contains("@")) a else "toată firma @$a", modifier = Modifier.weight(1f), fontSize = 15.sp,
+                            color = TextPrincipal, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        TextButton(onClick = {
+                            lista = l - a
+                            trimite(cont, mapOf("tip" to "deblocheaza", "adresa" to a), "Deblocat: $a")
+                        }) { Text("Deblochează", color = accent) }
+                    }
+                }
+            }
         }
     }
 
@@ -901,12 +968,24 @@ class MainActivity : ComponentActivity() {
         val k = cont.cheie + "/" + p.id
         var fir by remember(k) { mutableStateOf(Memorie.fire[k]) }
         var eroare by remember(k) { mutableStateOf<String?>(null) }
+        var dialogBlocare by remember(k) { mutableStateOf(false) }
         LaunchedEffect(k) {
             if (fir == null) try {
                 val f = withContext(Dispatchers.IO) { Api.mesaj(cont, p.id) }; Memorie.fire[k] = f; fir = f
             } catch (e: Exception) { eroare = e.message }
+            // citit: scoate punctul de „necitit” din liste
+            Memorie.categorii.keys.filter { it.startsWith(cont.cheie + "/") }.forEach { kk ->
+                Memorie.categorii[kk] = Memorie.categorii[kk]!!.map { if (it.id == p.id) it.copy(necitit = false) else it }
+            }
         }
         val f = fir
+        if (dialogBlocare && f != null) DialogBlocare(f.expeditor, accent, onInchide = { dialogBlocare = false }) { adresa ->
+            dialogBlocare = false
+            scoateDinListe(cont, p.id)
+            Memorie.fire.remove(k)
+            trimite(cont, mapOf("tip" to "blocheaza", "adresa" to adresa), "Blocat: $adresa — nu mai primești de la ei")
+            paginaStare.value = p.inapoi
+        }
         when {
             eroare != null -> Gol("Nu am putut deschide emailul: $eroare")
             f == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -916,7 +995,23 @@ class MainActivity : ComponentActivity() {
             }
             else -> LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 item {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 10.dp)) {
+                        Button(onClick = {
+                            scoateDinListe(cont, p.id); Memorie.fire.remove(k)
+                            trimite(cont, mapOf("tip" to if (f.rezolvat) "nerezolvat" else "rezolvat", "id" to p.id),
+                                if (f.rezolvat) "Mutat înapoi la „De rezolvat”" else "Rezolvat ✓")
+                            paginaStare.value = p.inapoi
+                        }, colors = ButtonDefaults.buttonColors(containerColor = Verde)) {
+                            Text(if (f.rezolvat) "↩ Nerezolvat" else "✓ Rezolvat")
+                        }
+                        if (f.expeditor.isNotBlank() && !f.blocat) {
+                            OutlinedButton(onClick = { dialogBlocare = true }, border = BorderStroke(1.dp, Rosu.copy(alpha = 0.5f))) {
+                                Text("🚫 Blochează", color = Rosu)
+                            }
+                        }
+                    }
                     Text(f.subiect.ifBlank { "(fără subiect)" }, fontSize = 20.sp, fontWeight = FontWeight.Bold, color = TextPrincipal)
+                    if (f.expeditor.isNotBlank()) Text(f.expeditor + if (f.blocat) "  • blocat" else "", fontSize = 13.sp, color = Gri)
                     val pdf = pdfCitire.value
                     if (pdf.isNotBlank()) {
                         Spacer(Modifier.height(10.dp))
@@ -1039,6 +1134,32 @@ class MainActivity : ComponentActivity() {
             startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime.ifBlank { "*/*" })
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK))
         } catch (e: Exception) { toast("Nu există o aplicație care să deschidă fișierul") }
+    }
+
+    @Composable
+    private fun DialogBlocare(adresa: String, accent: Color, onInchide: () -> Unit, onBlocheaza: (String) -> Unit) {
+        val domeniu = adresa.substringAfter("@", "")
+        val public = Regex("^(gmail|yahoo|hotmail|outlook|live|icloud|ymail|googlemail|me|aol|proton|protonmail)\\.", RegexOption.IGNORE_CASE).containsMatchIn(domeniu)
+        AlertDialog(
+            onDismissRequest = onInchide,
+            title = { Text("Nu mai vrei emailuri de aici?") },
+            text = {
+                Column {
+                    Text("Emailurile vechi ies din Inbox, iar cele noi merg direct la „Zgomot”, fără notificare. Nu se șterge nimic și poți debloca oricând din meniul „Blocați”.",
+                        fontSize = 14.sp, color = Gri)
+                    Spacer(Modifier.height(14.dp))
+                    Button(onClick = { onBlocheaza(adresa) }, modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.buttonColors(containerColor = Rosu)) { Text("Blochează doar $adresa", maxLines = 2) }
+                    if (domeniu.isNotBlank() && !public) {
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedButton(onClick = { onBlocheaza("@$domeniu") }, modifier = Modifier.fillMaxWidth(),
+                            border = BorderStroke(1.dp, Rosu.copy(alpha = 0.5f))) { Text("Blochează toată firma @$domeniu", color = Rosu, maxLines = 2) }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = onInchide) { Text("Anulează") } }
+        )
     }
 
     // =====================================================================
