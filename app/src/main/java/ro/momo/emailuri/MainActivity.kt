@@ -99,11 +99,22 @@ sealed class Pagina {
     object DeVerificat : Pagina()
     data class Categ(val cheie: String, val nume: String, val icon: String) : Pagina()
     data class Lista(val tip: String, val titlu: String, val icon: String) : Pagina()
+    data class Citire(val id: String, val titlu: String, val inapoi: Pagina) : Pagina()
 }
 
 class MainActivity : ComponentActivity() {
 
     private val versiuneConfig = mutableIntStateOf(0)
+    private val paginaStare = mutableStateOf<Pagina>(Pagina.Acasa)
+    private val pdfCitire = mutableStateOf("")
+
+    /** Deschide emailul direct în aplicație (nu în Gmail / browser). */
+    private fun citesteEmail(id: String, titlu: String, pdf: String = "") {
+        if (id.isBlank()) return
+        pdfCitire.value = pdf
+        val cur = paginaStare.value
+        paginaStare.value = Pagina.Citire(id, titlu, if (cur is Pagina.Citire) cur.inapoi else cur)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -141,7 +152,7 @@ class MainActivity : ComponentActivity() {
         val date = remember { mutableStateMapOf<String, Acasa>() }
         var incarca by remember { mutableStateOf(false) }
         var eroare by remember { mutableStateOf<String?>(null) }
-        var pagina by remember { mutableStateOf<Pagina>(Pagina.Acasa) }
+        var pagina by paginaStare
         var arataUpdate by remember { mutableStateOf(false) }
         var versiuneNoua by remember { mutableStateOf<Actualizari.Versiune?>(null) }
         var conectare by remember { mutableStateOf(false) }
@@ -187,7 +198,8 @@ class MainActivity : ComponentActivity() {
         }
         LaunchedEffect(cont?.cheie) { if (cont != null && date[cont.cheie] == null) reincarca() }
 
-        BackHandler(enabled = pagina != Pagina.Acasa) { pagina = Pagina.Acasa }
+        fun inapoi() { pagina = (pagina as? Pagina.Citire)?.inapoi ?: Pagina.Acasa }
+        BackHandler(enabled = pagina != Pagina.Acasa) { inapoi() }
 
         val accent = if (cont?.esteFirma == false) CuloarePersonal else CuloareFirma
         val a = cont?.let { date[it.cheie] }
@@ -198,7 +210,7 @@ class MainActivity : ComponentActivity() {
                     onCont = { selectat = it; pagina = Pagina.Acasa },
                     onUpdate = { arataUpdate = true }, onReincarca = { reincarca() })
             } else {
-                AntetPagina(titluPagina(pagina), accent, incarca, onInapoi = { pagina = Pagina.Acasa }, onReincarca = { reincarca() })
+                AntetPagina(titluPagina(pagina), accent, incarca, onInapoi = { inapoi() }, onReincarca = { reincarca() })
             }
             if (incarca) LinearProgressIndicator(Modifier.fillMaxWidth().height(3.dp), color = accent)
             eroare?.let {
@@ -243,6 +255,7 @@ class MainActivity : ComponentActivity() {
                         onSalveaza = { m -> actiune(mapOf("tip" to "adaugaReminder") + m, "Salvat ✓") },
                         onPlatit = { r -> actiune(mapOf("tip" to "reminderPlatit", "rand" to r.rand.toString()), "Marcat ca plătit ✓") })
                     is Pagina.Categ -> EcranCategorie(cont!!, p, accent)
+                    is Pagina.Citire -> EcranCitire(cont!!, p, accent)
                     is Pagina.Lista -> {
                         val lista = when (p.tip) { "marcate" -> a.marcate; "raspuns" -> a.deRaspuns; else -> a.astept }
                         val (tipAct, eticheta) = when (p.tip) {
@@ -271,6 +284,7 @@ class MainActivity : ComponentActivity() {
         Pagina.DeVerificat -> "🔍  De verificat"
         is Pagina.Categ -> "${p.icon}  ${p.nume}"
         is Pagina.Lista -> "${p.icon}  ${p.titlu}"
+        is Pagina.Citire -> "✉️  ${p.titlu}"
     }
 
     // =====================================================================
@@ -552,7 +566,7 @@ class MainActivity : ComponentActivity() {
                             Text("Neplătită", fontSize = 13.sp, color = Gri)
                         }
                     }
-                    if (f.link.isNotBlank()) ButonLink("Email", accent) { deschide(f.link) }
+                    if (f.id.isNotBlank()) ButonLink("Email", accent) { citesteEmail(f.id, f.titlu.ifBlank { "Email" }, f.pdf) }
                     if (f.pdf.isNotBlank()) ButonLink("PDF", accent) { deschide(f.pdf) }
                 }
             }
@@ -812,7 +826,7 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun CardEmail(e: Email, accent: Color, eticheta: String?, onActiune: ((Email) -> Unit)?) {
-        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Alb).clickable { deschide(e.link) }.padding(14.dp)) {
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Alb).clickable { citesteEmail(e.id, e.titlu.ifBlank { "Email" }) }.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (e.necitit) { Box(Modifier.size(9.dp).clip(CircleShape).background(accent)); Spacer(Modifier.width(8.dp)) }
                 Text(e.titlu, fontWeight = if (e.necitit) FontWeight.Bold else FontWeight.SemiBold, fontSize = 15.sp,
@@ -829,6 +843,67 @@ class MainActivity : ComponentActivity() {
                     Spacer(Modifier.weight(1f))
                     if (onActiune != null && eticheta != null) ButonLink(eticheta, accent) { onActiune(e) }
                 }
+            }
+        }
+    }
+
+    // =====================================================================
+    //  CITIRE EMAIL (în aplicație)
+    // =====================================================================
+
+    @Composable
+    private fun EcranCitire(cont: Cont, p: Pagina.Citire, accent: Color) {
+        var fir by remember(p.id) { mutableStateOf<Fir?>(null) }
+        var eroare by remember(p.id) { mutableStateOf<String?>(null) }
+        LaunchedEffect(p.id, cont.cheie) {
+            try { fir = withContext(Dispatchers.IO) { Api.mesaj(cont, p.id) } } catch (e: Exception) { eroare = e.message }
+        }
+        val f = fir
+        when {
+            eroare != null -> Gol("Nu am putut deschide emailul: $eroare")
+            f == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    CircularProgressIndicator(color = accent); Spacer(Modifier.height(10.dp)); Text("Deschid emailul…", color = Gri)
+                }
+            }
+            else -> LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                item {
+                    Text(f.subiect.ifBlank { "(fără subiect)" }, fontSize = 20.sp, fontWeight = FontWeight.Bold, color = TextPrincipal)
+                    val pdf = pdfCitire.value
+                    if (pdf.isNotBlank()) {
+                        Spacer(Modifier.height(10.dp))
+                        Button(onClick = { deschide(pdf) }, colors = ButtonDefaults.buttonColors(containerColor = accent)) {
+                            Text("📄  Deschide factura PDF")
+                        }
+                    }
+                }
+                items(f.mesaje) { m ->
+                    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Alb).padding(16.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            val nume = m.de.substringBefore("<").trim().trim('"').ifBlank { m.de }
+                            Box(Modifier.size(38.dp).clip(CircleShape).background(accent.copy(alpha = 0.12f)), contentAlignment = Alignment.Center) {
+                                Text(nume.take(1).uppercase(), color = accent, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(nume, fontWeight = FontWeight.Bold, fontSize = 15.sp, color = TextPrincipal, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(m.data, fontSize = 12.sp, color = Gri)
+                            }
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        androidx.compose.foundation.text.selection.SelectionContainer {
+                            Text(m.text.ifBlank { "(email fără text — vezi atașamentele)" }, fontSize = 15.sp, color = TextPrincipal, lineHeight = 22.sp)
+                        }
+                        if (m.atasamente.isNotEmpty()) {
+                            Spacer(Modifier.height(12.dp))
+                            m.atasamente.forEach { a ->
+                                Text("📎 ${a.nume}  (${a.kb} KB)", fontSize = 13.sp, color = accent,
+                                    modifier = Modifier.padding(vertical = 2.dp))
+                            }
+                        }
+                    }
+                }
+                item { Spacer(Modifier.height(24.dp)) }
             }
         }
     }

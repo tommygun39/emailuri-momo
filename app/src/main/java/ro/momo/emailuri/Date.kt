@@ -89,6 +89,10 @@ data class Email(
 
 data class Categorie(val cheie: String, val nume: String)
 
+data class Atasament(val nume: String, val kb: Int)
+data class Mesaj(val de: String, val catre: String, val data: String, val text: String, val atasamente: List<Atasament>)
+data class Fir(val id: String, val subiect: String, val link: String, val mesaje: List<Mesaj>)
+
 data class Acasa(
     val firma: Boolean, val actualizat: String,
     val dePlatit: List<Factura>, val platite: List<Factura>, val reinnoiri: List<Factura>, val deVerificat: List<Factura>,
@@ -106,6 +110,20 @@ object Api {
 
     fun categorie(c: Cont, cheie: String): List<Email> =
         emailuri(cere(c, mapOf("op" to "categorie", "cheie" to cheie)).optJSONArray("emailuri"))
+
+    fun mesaj(c: Cont, id: String): Fir {
+        val j = cere(c, mapOf("op" to "mesaj", "id" to id))
+        val a = j.optJSONArray("mesaje")
+        val mesaje = if (a == null) emptyList() else (0 until a.length()).map { i ->
+            val o = a.getJSONObject(i)
+            val at = o.optJSONArray("atasamente")
+            Mesaj(o.optString("de"), o.optString("catre"), o.optString("data"), o.optString("text"),
+                if (at == null) emptyList() else (0 until at.length()).map { k ->
+                    val x = at.getJSONObject(k); Atasament(x.optString("nume"), x.optInt("kb"))
+                })
+        }
+        return Fir(j.optString("id"), j.optString("subiect"), j.optString("link"), mesaje)
+    }
 
     fun actiune(c: Cont, param: Map<String, String>) {
         cere(c, mapOf("op" to "act2") + param)
