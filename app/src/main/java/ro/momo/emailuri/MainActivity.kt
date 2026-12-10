@@ -1139,7 +1139,7 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun DialogBlocare(adresa: String, accent: Color, onInchide: () -> Unit, onBlocheaza: (String) -> Unit) {
         val domeniu = adresa.substringAfter("@", "")
-        val public = Regex("^(gmail|yahoo|hotmail|outlook|live|icloud|ymail|googlemail|me|aol|proton|protonmail)\\.", RegexOption.IGNORE_CASE).containsMatchIn(domeniu)
+        val estePublic = Regex("^(gmail|yahoo|hotmail|outlook|live|icloud|ymail|googlemail|me|aol|proton|protonmail)\\.", RegexOption.IGNORE_CASE).containsMatchIn(domeniu)
         AlertDialog(
             onDismissRequest = onInchide,
             title = { Text("Nu mai vrei emailuri de aici?") },
@@ -1150,7 +1150,7 @@ class MainActivity : ComponentActivity() {
                     Spacer(Modifier.height(14.dp))
                     Button(onClick = { onBlocheaza(adresa) }, modifier = Modifier.fillMaxWidth(),
                         colors = ButtonDefaults.buttonColors(containerColor = Rosu)) { Text("Blochează doar $adresa", maxLines = 2) }
-                    if (domeniu.isNotBlank() && !public) {
+                    if (domeniu.isNotBlank() && !estePublic) {
                         Spacer(Modifier.height(8.dp))
                         OutlinedButton(onClick = { onBlocheaza("@$domeniu") }, modifier = Modifier.fillMaxWidth(),
                             border = BorderStroke(1.dp, Rosu.copy(alpha = 0.5f))) { Text("Blochează toată firma @$domeniu", color = Rosu, maxLines = 2) }
