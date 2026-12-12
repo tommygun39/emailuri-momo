@@ -115,9 +115,37 @@ class MainActivity : ComponentActivity() {
 
     private val scopeApp = kotlinx.coroutines.MainScope()
 
+    // ----- „Anulează” după o acțiune (4 secunde) -----
+    private val mesajAnulare = mutableStateOf<String?>(null)
+    private var deRestaurat: (() -> Unit)? = null
+    private var deExecutat: (() -> Unit)? = null
+    private var tokenAnulare = 0
+
+    private fun cuAnulare(mesaj: String, restaurare: () -> Unit, executa: () -> Unit) {
+        executaAcum()
+        val tok = ++tokenAnulare
+        mesajAnulare.value = mesaj; deRestaurat = restaurare; deExecutat = executa
+        scopeApp.launch { kotlinx.coroutines.delay(4000); if (tok == tokenAnulare) executaAcum() }
+    }
+
+    private fun executaAcum() {
+        val x = deExecutat
+        deExecutat = null; deRestaurat = null; mesajAnulare.value = null
+        x?.invoke()
+    }
+
+    private fun anuleaza() {
+        tokenAnulare++
+        val r = deRestaurat
+        deExecutat = null; deRestaurat = null; mesajAnulare.value = null
+        r?.invoke()
+    }
+
+    override fun onStop() { executaAcum(); super.onStop() }
+
     /** Trimite o acțiune la server în fundal (ecranul e deja schimbat), apoi reîmprospătează. */
-    private fun trimite(c: Cont, param: Map<String, String>, mesaj: String) {
-        toast(mesaj)
+    private fun trimite(c: Cont, param: Map<String, String>, mesaj: String?) {
+        if (mesaj != null) toast(mesaj)
         scopeApp.launch {
             try { withContext(Dispatchers.IO) { Api.actiune(c, param) }; semnalReincarcare.intValue++ }
             catch (e: Exception) { toast("Nu s-a salvat: ${e.message}") }
@@ -232,16 +260,21 @@ class MainActivity : ComponentActivity() {
         val cont = conturi.getOrNull(selectat)
         contActiv = cont
 
-        // Pornire instantă: arată ultimele date salvate pe telefon, apoi le actualizează în fundal.
-        conturi.forEach { c ->
-            if (date[c.cheie] == null) memorie.getString(c.cheie, null)?.let { t ->
-                try { date[c.cheie] = Api.acasaDinText(t) } catch (e: Exception) { }
+        // Pornire instantă: arată ultimele date salvate pe telefon (citite în fundal), apoi le actualizează.
+        LaunchedEffect(conturi) {
+            conturi.forEach { c ->
+                if (date[c.cheie] == null) {
+                    val a = withContext(Dispatchers.Default) {
+                        try { memorie.getString(c.cheie, null)?.let { Api.acasaDinText(it) } } catch (e: Exception) { null }
+                    }
+                    if (a != null && date[c.cheie] == null) date[c.cheie] = a
+                }
             }
         }
 
         suspend fun aduce(c: Cont) {
             val t = withContext(Dispatchers.IO) { Api.acasaText(c) }
-            date[c.cheie] = Api.acasaDinText(t)
+            date[c.cheie] = withContext(Dispatchers.Default) { Api.acasaDinText(t) }
             memorie.edit().putString(c.cheie, t).apply()
         }
 
@@ -255,20 +288,22 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        /** Acțiune instantă: schimbă ecranul imediat, trimite la server în fundal. */
+        /** Acțiune instantă: schimbă ecranul imediat, cu „Anulează” 4 secunde, apoi trimite la server în fundal. */
         fun actiune(param: Map<String, String>, mesaj: String, local: ((Acasa) -> Acasa)? = null) {
             val c = cont ?: return
-            if (local != null) date[c.cheie]?.let { date[c.cheie] = local(it) }
-            toast(mesaj)
-            lucrari++
-            scope.launch {
-                try {
-                    withContext(Dispatchers.IO) { Api.actiune(c, param) }
-                    aduce(c); eroare = null
-                } catch (e: Exception) {
-                    eroare = "Nu s-a salvat: ${e.message}"
-                    try { aduce(c) } catch (x: Exception) { }
-                } finally { lucrari-- }
+            val vechi = date[c.cheie]
+            if (local != null && vechi != null) date[c.cheie] = local(vechi)
+            cuAnulare(mesaj, restaurare = { if (vechi != null) date[c.cheie] = vechi }) {
+                lucrari++
+                scopeApp.launch {
+                    try {
+                        withContext(Dispatchers.IO) { Api.actiune(c, param) }
+                        aduce(c); eroare = null
+                    } catch (e: Exception) {
+                        eroare = "Nu s-a salvat: ${e.message}"
+                        try { aduce(c) } catch (x: Exception) { }
+                    } finally { lucrari-- }
+                }
             }
         }
 
@@ -278,6 +313,10 @@ class MainActivity : ComponentActivity() {
         }
         fun neplatit(f: Factura): (Acasa) -> Acasa = { a ->
             a.copy(platite = a.platite.filter { it.id != f.id }, dePlatit = a.dePlatit + f.copy(stare = "deplatit"))
+        }
+        fun faraFactura(f: Factura): (Acasa) -> Acasa = { a ->
+            a.copy(dePlatit = a.dePlatit.filter { it.id != f.id }, platite = a.platite.filter { it.id != f.id },
+                deVerificat = a.deVerificat.filter { it.id != f.id }, reinnoiri = a.reinnoiri.filter { it.id != f.id })
         }
         fun faraReminder(r: Reminder): (Acasa) -> Acasa = { a -> a.copy(remindere = a.remindere.filter { it.rand != r.rand }) }
         fun faraEmail(id: String): (Acasa) -> Acasa = { a ->
@@ -348,15 +387,19 @@ class MainActivity : ComponentActivity() {
                 else -> when (val p = pagina) {
                     Pagina.Acasa -> EcranAcasa(a, cont!!, accent, onDeschide = { pagina = it })
                     Pagina.DePlatit -> EcranFacturi(a.dePlatit, accent, "Nicio factură de plătit. 🎉",
-                        onPlatit = { f -> actiune(mapOf("tip" to "platit", "id" to f.id), "Marcată ca plătită ✓", platit(f)) }, onNeplatit = null)
+                        onPlatit = { f -> actiune(mapOf("tip" to "platit", "id" to f.id), "Plătită ✓", platit(f)) }, onNeplatit = null,
+                        onSterge = { f -> actiune(mapOf("tip" to "sterge", "id" to f.id), "Ștearsă", faraFactura(f)) })
                     Pagina.Platite -> EcranFacturi(a.platite, accent, "Încă nu ai facturi plătite.", onPlatit = null,
-                        onNeplatit = { f -> actiune(mapOf("tip" to "neplatit", "id" to f.id), "Mutată înapoi la „De plătit”", neplatit(f)) })
-                    Pagina.Reinnoiri -> EcranFacturi(a.reinnoiri, accent, "Nicio reînnoire în curând.", null, null)
+                        onNeplatit = { f -> actiune(mapOf("tip" to "neplatit", "id" to f.id), "Mutată la „De plătit”", neplatit(f)) },
+                        onSterge = { f -> actiune(mapOf("tip" to "sterge", "id" to f.id), "Ștearsă", faraFactura(f)) })
+                    Pagina.Reinnoiri -> EcranFacturi(a.reinnoiri, accent, "Nicio reînnoire în curând.", null, null,
+                        onSterge = { f -> actiune(mapOf("tip" to "sterge", "id" to f.id), "Ștearsă", faraFactura(f)) })
                     Pagina.DeVerificat -> EcranFacturi(a.deVerificat, accent, "Nimic de verificat.",
-                        onPlatit = { f -> actiune(mapOf("tip" to "platit", "id" to f.id), "Marcată ca plătită ✓", platit(f)) }, onNeplatit = null)
+                        onPlatit = { f -> actiune(mapOf("tip" to "platit", "id" to f.id), "Plătită ✓", platit(f)) }, onNeplatit = null,
+                        onSterge = { f -> actiune(mapOf("tip" to "sterge", "id" to f.id), "Ștearsă", faraFactura(f)) })
                     Pagina.Remindere -> EcranRemindere(a.remindere, accent, null,
                         onSalveaza = { m -> actiune(mapOf("tip" to "adaugaReminder") + m, "Reminder salvat ✓") },
-                        onPlatit = { r -> actiune(mapOf("tip" to "reminderPlatit", "rand" to r.rand.toString()), "Marcat ca plătit ✓", faraReminder(r)) },
+                        onPlatit = { r -> actiune(mapOf("tip" to "reminderPlatit", "rand" to r.rand.toString()), "Plătit ✓", faraReminder(r)) },
                         onSterge = { r -> actiune(mapOf("tip" to "stergeReminder", "rand" to r.rand.toString()), "Reminder șters", faraReminder(r)) })
                     Pagina.Masina -> EcranMasina(a, cont!!, accent,
                         onSalveaza = { m -> actiune(mapOf("tip" to "adaugaReminder") + m, "Salvat ✓") },
@@ -372,7 +415,8 @@ class MainActivity : ComponentActivity() {
                             "raspuns" -> "raspuns" to "Am răspuns"
                             else -> "astept" to "Am primit răspuns"
                         }
-                        EcranEmailuri(lista, accent, "Nimic aici.", eticheta) { e ->
+                        EcranEmailuri(lista, accent, "Nimic aici.", eticheta,
+                            onStanga = { e -> actiune(mapOf("tip" to "sterge", "id" to e.id), "Șters", faraEmail(e.id)) }) { e ->
                             actiune(mapOf("tip" to tipAct, "id" to e.id), "Gata ✓", faraEmail(e.id))
                         }
                     }
@@ -380,6 +424,15 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        mesajAnulare.value?.let { m ->
+            Box(Modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.BottomCenter) {
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(TextPrincipal).padding(start = 18.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Text(m, color = Alb, fontSize = 15.sp, modifier = Modifier.weight(1f))
+                    TextButton(onClick = { anuleaza() }) { Text("ANULEAZĂ", color = Color(0xFF8AB4F8), fontWeight = FontWeight.Bold) }
+                }
+            }
+        }
         if (arataUpdate) DialogUpdate(onInchide = { arataUpdate = false })
         if (seDeschide.value) {
             Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.25f)).clickable(enabled = false) {}, contentAlignment = Alignment.Center) {
@@ -625,22 +678,70 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun EcranFacturi(
         lista: List<Factura>, accent: Color, gol: String,
-        onPlatit: ((Factura) -> Unit)?, onNeplatit: ((Factura) -> Unit)?
+        onPlatit: ((Factura) -> Unit)?, onNeplatit: ((Factura) -> Unit)?, onSterge: ((Factura) -> Unit)? = null
     ) {
-        var confirma by remember { mutableStateOf<Factura?>(null) }
         if (lista.isEmpty()) { Gol(gol); return }
         LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            items(lista, key = { it.id }) { f -> CardFactura(f, accent, onPlatit?.let { { confirma = f } }, onNeplatit) }
+            item { IndiciuGlisare(if (onPlatit != null) "✓ plătită" else if (onNeplatit != null) "↩ neplătită" else null, onSterge != null) }
+            items(lista, key = { it.id }) { f ->
+                val dreapta = onPlatit ?: onNeplatit
+                Glisare(
+                    textDreapta = if (onPlatit != null) "✓ Plătită" else "↩ Neplătită",
+                    onDreapta = dreapta?.let { { it(f) } },
+                    onStanga = onSterge?.let { { it(f) } }
+                ) { CardFactura(f, accent, onPlatit?.let { { it(f) } }, onNeplatit) }
+            }
         }
-        confirma?.let { f ->
-            AlertDialog(
-                onDismissRequest = { confirma = null },
-                title = { Text("Ai plătit factura?") },
-                text = { Text("${f.titlu}\n${f.detaliu}" + if (f.suma.isNotBlank()) "\n\n${f.suma}" else "") },
-                confirmButton = { Button(onClick = { onPlatit?.invoke(f); confirma = null }, colors = ButtonDefaults.buttonColors(containerColor = Verde)) { Text("Da, am plătit") } },
-                dismissButton = { TextButton(onClick = { confirma = null }) { Text("Nu") } }
-            )
-        }
+    }
+
+    @Composable
+    private fun IndiciuGlisare(dreapta: String?, stanga: Boolean) {
+        if (dreapta == null && !stanga) return
+        Text(
+            listOfNotNull(dreapta?.let { "→ trage spre dreapta = $it" }, if (stanga) "← spre stânga = șterge" else null).joinToString("   •   "),
+            fontSize = 12.sp, color = Gri, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center
+        )
+    }
+
+    /** Glisare: spre dreapta = acțiunea bună (plătit / rezolvat), spre stânga = șterge. */
+    @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+    @Composable
+    private fun Glisare(
+        textDreapta: String, onDreapta: (() -> Unit)?, onStanga: (() -> Unit)?, textStanga: String = "🗑 Șterge",
+        continut: @Composable () -> Unit
+    ) {
+        if (onDreapta == null && onStanga == null) { continut(); return }
+        val dreapta by androidx.compose.runtime.rememberUpdatedState(onDreapta)
+        val stanga by androidx.compose.runtime.rememberUpdatedState(onStanga)
+        val stare = androidx.compose.material3.rememberSwipeToDismissBoxState(
+            confirmValueChange = { v ->
+                when (v) {
+                    androidx.compose.material3.SwipeToDismissBoxValue.StartToEnd -> dreapta?.invoke()
+                    androidx.compose.material3.SwipeToDismissBoxValue.EndToStart -> stanga?.invoke()
+                    else -> {}
+                }
+                false
+            },
+            positionalThreshold = { it * 0.4f }
+        )
+        androidx.compose.material3.SwipeToDismissBox(
+            state = stare,
+            enableDismissFromStartToEnd = onDreapta != null,
+            enableDismissFromEndToStart = onStanga != null,
+            backgroundContent = {
+                val spreDreapta = stare.dismissDirection == androidx.compose.material3.SwipeToDismissBoxValue.StartToEnd
+                val spreStanga = stare.dismissDirection == androidx.compose.material3.SwipeToDismissBoxValue.EndToStart
+                Box(
+                    Modifier.fillMaxSize().clip(RoundedCornerShape(16.dp))
+                        .background(if (spreDreapta) Verde else if (spreStanga) Rosu else Color.Transparent)
+                        .padding(horizontal = 22.dp),
+                    contentAlignment = if (spreDreapta) Alignment.CenterStart else Alignment.CenterEnd
+                ) {
+                    if (spreDreapta) Text(textDreapta, color = Alb, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    if (spreStanga) Text(textStanga, color = Alb, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                }
+            }
+        ) { continut() }
     }
 
     @Composable
@@ -726,8 +827,11 @@ class MainActivity : ComponentActivity() {
             } else {
                 LazyColumn(contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 96.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    item { IndiciuGlisare("✓ plătit", true) }
                     items(active, key = { it.rand }) { r ->
-                        CardReminder(r, accent, onPlatit = { onPlatit(r) }, onEditeaza = { editeaza = r }, onSterge = { sterge = r })
+                        Glisare("✓ Plătit", onDreapta = { onPlatit(r) }, onStanga = { onSterge(r) }) {
+                            CardReminder(r, accent, onPlatit = { onPlatit(r) }, onEditeaza = { editeaza = r }, onSterge = { sterge = r })
+                        }
                     }
                 }
             }
@@ -942,11 +1046,19 @@ class MainActivity : ComponentActivity() {
                 }
                 else -> EcranEmailuri(l, accent,
                     if (rezolvate) "Nimic rezolvat încă aici." else "Totul e rezolvat aici. ✓",
-                    if (rezolvate) "↩ Nerezolvat" else "✓ Rezolvat") { e ->
+                    if (rezolvate) "↩ Nerezolvat" else "✓ Rezolvat",
+                    onStanga = { e ->
+                        lista = l.filter { it.id != e.id }
+                        cuAnulare("Șters", restaurare = { lista = l }) {
+                            scoateDinListe(cont, e.id)
+                            trimite(cont, mapOf("tip" to "sterge", "id" to e.id), null)
+                        }
+                    }) { e ->
                     lista = l.filter { it.id != e.id }
-                    scoateDinListe(cont, e.id)
-                    trimite(cont, mapOf("tip" to if (rezolvate) "nerezolvat" else "rezolvat", "id" to e.id),
-                        if (rezolvate) "Mutat înapoi la „De rezolvat”" else "Rezolvat ✓")
+                    cuAnulare(if (rezolvate) "Mutat la „De rezolvat”" else "Rezolvat ✓", restaurare = { lista = l }) {
+                        scoateDinListe(cont, e.id)
+                        trimite(cont, mapOf("tip" to if (rezolvate) "nerezolvat" else "rezolvat", "id" to e.id), null)
+                    }
                 }
             }
         }
@@ -981,10 +1093,18 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun EcranEmailuri(lista: List<Email>, accent: Color, gol: String, eticheta: String?, onActiune: ((Email) -> Unit)?) {
+    private fun EcranEmailuri(
+        lista: List<Email>, accent: Color, gol: String, eticheta: String?,
+        onStanga: ((Email) -> Unit)? = null, onActiune: ((Email) -> Unit)?
+    ) {
         if (lista.isEmpty()) { Gol(gol); return }
         LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            items(lista, key = { it.id }) { e -> CardEmail(e, accent, eticheta, onActiune) }
+            item { IndiciuGlisare(if (onActiune != null) eticheta?.lowercase() else null, onStanga != null) }
+            items(lista, key = { it.id }) { e ->
+                Glisare(eticheta ?: "", onDreapta = onActiune?.let { { it(e) } }, onStanga = onStanga?.let { { it(e) } }) {
+                    CardEmail(e, accent, eticheta, onActiune)
+                }
+            }
         }
     }
 

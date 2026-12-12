@@ -30,7 +30,10 @@ android {
     }
     buildTypes {
         release {
-            isMinifyEnabled = false
+            // Optimizare R8: aplicație mai mică și mai rapidă (Compose rulează mult mai fluid)
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = signingConfigs.getByName("personal")
         }
         debug { signingConfig = signingConfigs.getByName("personal") }
