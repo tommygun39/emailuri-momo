@@ -132,8 +132,49 @@ class MainActivity : ComponentActivity() {
     }
 
     /** Deschide un PDF / atașament direct în aplicație. */
-    private fun deschideFisier(titlu: String, param: Map<String, String>) {
-        paginaStare.value = Pagina.Fisier(titlu, param, paginaStare.value)
+    private var contActiv: Cont? = null
+    private val seDeschide = mutableStateOf(false)
+
+    /** Deschide PDF-ul / atașamentul direct în aplicația aleasă pe telefon (Drive, Adobe...).
+     *  Se descarcă o singură dată și rămâne pe telefon, ca să nu consume date a doua oară. */
+    private fun deschideFisier(@Suppress("UNUSED_PARAMETER") titlu: String, param: Map<String, String>) {
+        val c = contActiv ?: return
+        val cheie = c.cheie + "/" + param.toString()
+        val pref = getSharedPreferences("fisiere", Context.MODE_PRIVATE)
+        val salvat = pref.getString(cheie, null)?.split("|", limit = 2)
+        if (salvat != null && salvat.size == 2) {
+            val f = java.io.File(salvat[0])
+            if (f.exists() && f.length() > 0) { deschideExtern(f, salvat[1]); return }
+        }
+        if (seDeschide.value) return
+        seDeschide.value = true
+        scopeApp.launch {
+            try {
+                val dir = java.io.File(cacheDir, "atasamente/" + Integer.toHexString(cheie.hashCode()))
+                val (f, mime) = withContext(Dispatchers.IO) { Api.fisier(c, param, dir) }
+                val tip = when {
+                    mime.isNotBlank() && mime != "application/octet-stream" -> mime
+                    f.name.lowercase().endsWith(".pdf") -> "application/pdf"
+                    else -> android.webkit.MimeTypeMap.getSingleton()
+                        .getMimeTypeFromExtension(f.extension.lowercase()) ?: "*/*"
+                }
+                pref.edit().putString(cheie, f.absolutePath + "|" + tip).apply()
+                deschideExtern(f, tip)
+            } catch (e: Exception) {
+                toast("Nu am putut deschide fișierul: ${e.message}")
+            } finally { seDeschide.value = false }
+        }
+    }
+
+    /** Șterge fișierele descărcate mai vechi de 60 de zile, ca telefonul să nu se umple. */
+    private fun curataFisiereVechi() {
+        try {
+            val limita = System.currentTimeMillis() - 60L * 24 * 3600 * 1000
+            java.io.File(cacheDir, "atasamente").walkBottomUp().forEach { f ->
+                if (f.isFile && f.lastModified() < limita) f.delete()
+                else if (f.isDirectory && (f.list()?.isEmpty() == true)) f.delete()
+            }
+        } catch (e: Exception) { }
     }
 
     /** Deschide emailul direct în aplicație (nu în Gmail / browser). */
@@ -189,6 +230,7 @@ class MainActivity : ComponentActivity() {
 
         if (selectat >= conturi.size) selectat = 0
         val cont = conturi.getOrNull(selectat)
+        contActiv = cont
 
         // Pornire instantă: arată ultimele date salvate pe telefon, apoi le actualizează în fundal.
         conturi.forEach { c ->
@@ -252,6 +294,7 @@ class MainActivity : ComponentActivity() {
         }
 
         LaunchedEffect(Unit) {
+            withContext(Dispatchers.IO) { curataFisiereVechi() }
             if (Config.conturi(ctx).isEmpty()) conecteazaAutomat()
             versiuneNoua = try { withContext(Dispatchers.IO) { Actualizari.verifica() } } catch (e: Exception) { null }
         }
@@ -338,6 +381,15 @@ class MainActivity : ComponentActivity() {
         }
 
         if (arataUpdate) DialogUpdate(onInchide = { arataUpdate = false })
+        if (seDeschide.value) {
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.25f)).clickable(enabled = false) {}, contentAlignment = Alignment.Center) {
+                Row(Modifier.clip(RoundedCornerShape(16.dp)).background(Alb).padding(20.dp), verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(Modifier.size(26.dp), color = accent)
+                    Spacer(Modifier.width(14.dp))
+                    Text("Deschid documentul…", color = TextPrincipal)
+                }
+            }
+        }
     }
 
     private fun titluPagina(p: Pagina): String = when (p) {
@@ -1131,7 +1183,9 @@ class MainActivity : ComponentActivity() {
     private fun deschideExtern(f: java.io.File, mime: String) {
         try {
             val uri = androidx.core.content.FileProvider.getUriForFile(this, "$packageName.fisiere", f)
-            startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime.ifBlank { "*/*" })
+            val vezi = Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime.ifBlank { "*/*" })
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            startActivity(Intent.createChooser(vezi, "Deschide cu")
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK))
         } catch (e: Exception) { toast("Nu există o aplicație care să deschidă fișierul") }
     }
